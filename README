@@ -6,6 +6,10 @@ from it are unofficial and provided as-is, without warranty. Use them at your
 own risk. We take no responsibility if your computer catches fire, attracts
 Ram Saltman, or does anything else unexpected.
 
+Arch Linux x86_64 package: https://github.com/woox2k/mate-control-center/raw/refs/heads/progressive-wallpaper-loading/packaging/arch/mate-control-center-1.28.2-2.1-x86_64.pkg.tar.zst
+Build from source: run makepkg -si in packaging/arch.
+SHA-256: bc47171b14e0b55345840901fb64f6608f8cb8acc646c12ab260a062f7ad4fe2
+
 [![Translation status](https://translate.fedoraproject.org/widget/mate-desktop/svg-badge.svg)](https://translate.fedoraproject.org/engage/mate-desktop/)
 
 MATE Control Center

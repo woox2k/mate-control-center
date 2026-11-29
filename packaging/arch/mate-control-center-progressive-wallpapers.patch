@@ -1,0 +1,778 @@
+diff --git a/capplets/appearance/appearance-desktop.c b/capplets/appearance/appearance-desktop.c
+index 2c05694..f0e04cf 100644
+--- a/capplets/appearance/appearance-desktop.c
++++ b/capplets/appearance/appearance-desktop.c
+@@ -47,6 +47,7 @@ static const GtkTargetEntry drag_types[] = {
+ };
+ 
+ static void wp_update_preview(GtkFileChooser* chooser, AppearanceData* data);
++static void schedule_wallpaper_load (AppearanceData *data);
+ 
+ static void select_item(AppearanceData* data, MateWPItem* item, gboolean scroll)
+ {
+@@ -102,15 +103,14 @@ static gboolean predicate (gpointer key, gpointer value, gpointer data)
+   return item->bg == bg;
+ }
+ 
+-static void on_item_changed (MateBG *bg, AppearanceData *data) {
++static void
++refresh_wallpaper (MateWPItem *item, AppearanceData *data)
++{
+   GtkTreeModel *model;
+   GtkTreeIter iter;
+   GtkTreePath *path;
+-  MateWPItem *item;
+-
+-  item = g_hash_table_find (data->wp_hash, predicate, bg);
+ 
+-  if (!item)
++  if (item->deleted || !item->rowref || !gtk_tree_row_reference_valid (item->rowref))
+     return;
+ 
+   model = gtk_tree_row_reference_get_model (item->rowref);
+@@ -119,8 +119,6 @@ static void on_item_changed (MateBG *bg, AppearanceData *data) {
+   if (gtk_tree_model_get_iter (model, &iter, path)) {
+     GdkPixbuf *pixbuf;
+ 
+-    g_signal_handlers_block_by_func (bg, G_CALLBACK (on_item_changed), data);
+-
+     pixbuf = mate_wp_item_get_thumbnail (item,
+                                           data->thumb_factory,
+                                           data->thumb_width,
+@@ -129,31 +127,39 @@ static void on_item_changed (MateBG *bg, AppearanceData *data) {
+       gtk_list_store_set (GTK_LIST_STORE (data->wp_model), &iter, 0, pixbuf, -1);
+       g_object_unref (pixbuf);
+     }
++  }
++  gtk_tree_path_free (path);
++}
+ 
+-    g_signal_handlers_unblock_by_func (bg, G_CALLBACK (on_item_changed), data);
++static void
++on_item_changed (MateBG *bg, AppearanceData *data)
++{
++  MateWPItem *item = g_hash_table_find (data->wp_hash, predicate, bg);
++
++  if (item && !item->deleted && !g_queue_find (&data->wp_refresh, item)) {
++    g_queue_push_tail (&data->wp_refresh, item);
++    schedule_wallpaper_load (data);
+   }
+ }
+ 
+ static void
+-wp_props_load_wallpaper (gchar *key,
+-                         MateWPItem *item,
+-                         AppearanceData *data)
++wp_props_load_wallpaper (MateWPItem *item, AppearanceData *data)
+ {
+   GtkTreeIter iter;
+   GtkTreePath *path;
+   GdkPixbuf *pixbuf;
+ 
+-  if (item->deleted == TRUE)
++  if (item->deleted || (item->rowref && gtk_tree_row_reference_valid (item->rowref)))
+     return;
+ 
+-  gtk_list_store_append (GTK_LIST_STORE (data->wp_model), &iter);
+-
++  g_clear_pointer (&item->rowref, gtk_tree_row_reference_free);
++  mate_wp_item_ensure_mate_bg (item);
+   pixbuf = mate_wp_item_get_thumbnail (item, data->thumb_factory,
+                                         data->thumb_width,
+                                         data->thumb_height);
+   mate_wp_item_update_description (item);
+ 
+-  gtk_list_store_set (GTK_LIST_STORE (data->wp_model), &iter,
++  gtk_list_store_insert_with_values (GTK_LIST_STORE (data->wp_model), &iter, -1,
+                       0, pixbuf,
+                       1, item,
+                       -1);
+@@ -163,6 +169,7 @@ wp_props_load_wallpaper (gchar *key,
+ 
+   path = gtk_tree_model_get_path (data->wp_model, &iter);
+   item->rowref = gtk_tree_row_reference_new (data->wp_model, path);
++  g_signal_handlers_disconnect_by_func (item->bg, G_CALLBACK (on_item_changed), data);
+   g_signal_connect (item->bg, "changed", G_CALLBACK (on_item_changed), data);
+   gtk_tree_path_free (path);
+ }
+@@ -180,11 +187,8 @@ wp_add_image (AppearanceData *data,
+ 
+   if (item != NULL)
+   {
+-    if (item->deleted)
+-    {
+-      item->deleted = FALSE;
+-      wp_props_load_wallpaper (item->filename, item, data);
+-    }
++    item->deleted = FALSE;
++    wp_props_load_wallpaper (item, data);
+   }
+   else
+   {
+@@ -192,7 +196,7 @@ wp_add_image (AppearanceData *data,
+ 
+     if (item != NULL)
+     {
+-      wp_props_load_wallpaper (item->filename, item, data);
++      wp_props_load_wallpaper (item, data);
+     }
+   }
+ 
+@@ -230,6 +234,7 @@ wp_add_images (AppearanceData *data,
+ 
+   if (item != NULL)
+   {
++    data->wp_catalog_dirty = TRUE;
+     select_item (data, item, TRUE);
+   }
+ }
+@@ -304,7 +309,7 @@ wp_scale_type_changed (GtkComboBox *combobox,
+ 
+   item = get_selected_item (data, &iter);
+ 
+-  if (item == NULL)
++  if (item == NULL || data->wp_initializing)
+     return;
+ 
+   item->options = gtk_combo_box_get_active (GTK_COMBO_BOX (data->wp_style_menu));
+@@ -334,7 +339,7 @@ wp_shade_type_changed (GtkWidget *combobox,
+ 
+   item = get_selected_item (data, &iter);
+ 
+-  if (item == NULL)
++  if (item == NULL || data->wp_initializing)
+     return;
+ 
+   item->shade_type = gtk_combo_box_get_active (GTK_COMBO_BOX (data->wp_color_menu));
+@@ -405,6 +410,7 @@ wp_remove_wallpaper (GtkWidget *widget,
+   if (item)
+   {
+     item->deleted = TRUE;
++    data->wp_catalog_dirty = TRUE;
+ 
+     if (gtk_list_store_remove (GTK_LIST_STORE (data->wp_model), &iter))
+       path = gtk_tree_model_get_path (data->wp_model, &iter);
+@@ -428,7 +434,7 @@ wp_uri_changed (const gchar *uri,
+ 
+   if (selected != NULL && strcmp (selected->filename, uri) != 0)
+   {
+-    if (item == NULL)
++    if (item == NULL || !item->rowref || !gtk_tree_row_reference_valid (item->rowref))
+       item = wp_add_image (data, uri);
+ 
+     if (item)
+@@ -598,7 +604,8 @@ wp_props_wp_selected (GtkTreeSelection *selection,
+     gtk_color_chooser_set_rgba (GTK_COLOR_CHOOSER (data->wp_scpicker),
+                                 item->scolor);
+ 
+-    wp_props_wp_set (data, item);
++    if (!data->wp_initializing)
++      wp_props_wp_set (data, item);
+   }
+   else
+   {
+@@ -790,6 +797,13 @@ wp_list_sort (GtkTreeModel *model,
+   gtk_tree_model_get (model, a, 1, &itema, -1);
+   gtk_tree_model_get (model, b, 1, &itemb, -1);
+ 
++  if (itema == itemb)
++    return 0;
++  if (!g_strcmp0 (itema->filename, data->wp_initial))
++    return -1;
++  if (!g_strcmp0 (itemb->filename, data->wp_initial))
++    return 1;
++
+   if (!strcmp (itema->filename, "(none)"))
+   {
+     retval =  -1;
+@@ -861,37 +875,19 @@ wp_update_preview (GtkFileChooser *chooser,
+   gtk_file_chooser_set_preview_widget_active (chooser, TRUE);
+ }
+ 
+-static gboolean
+-reload_item (GtkTreeModel *model,
+-             GtkTreePath *path,
+-             GtkTreeIter *iter,
+-             AppearanceData *data)
+-{
+-  MateWPItem *item;
+-  GdkPixbuf *pixbuf;
+-
+-  gtk_tree_model_get (model, iter, 1, &item, -1);
+-
+-  pixbuf = mate_wp_item_get_thumbnail (item,
+-                                        data->thumb_factory,
+-                                        data->thumb_width,
+-                                        data->thumb_height);
+-  if (pixbuf) {
+-    gtk_list_store_set (GTK_LIST_STORE (data->wp_model), iter, 0, pixbuf, -1);
+-    g_object_unref (pixbuf);
+-  }
+-
+-  return FALSE;
+-}
+-
+ static gdouble
+ get_monitor_aspect_ratio_for_widget (GtkWidget *widget)
+ {
+   gdouble aspect;
+-  GdkMonitor *monitor;
++  GdkDisplay *display = gtk_widget_get_display (widget);
++  GdkWindow *window = gtk_widget_get_window (widget);
++  GdkMonitor *monitor = window ? gdk_display_get_monitor_at_window (display, window)
++                               : gdk_display_get_primary_monitor (display);
+   GdkRectangle rect;
+ 
+-  monitor = gdk_display_get_monitor_at_window (gtk_widget_get_display (widget), gtk_widget_get_window (widget));
++  if (monitor == NULL)
++    return 9.0 / 16.0;
++
+   gdk_monitor_get_geometry (monitor, &rect);
+ 
+   aspect = rect.height / (gdouble)rect.width;
+@@ -918,123 +914,167 @@ compute_thumbnail_sizes (AppearanceData *data)
+ }
+ 
+ static void
+-reload_wallpapers (AppearanceData *data)
++catalog_free (AppearanceData *catalog)
+ {
+-  compute_thumbnail_sizes (data);
+-  gtk_tree_model_foreach (data->wp_model, (GtkTreeModelForeachFunc)reload_item, data);
++  g_hash_table_unref (catalog->wp_hash);
++  g_ptr_array_unref (catalog->wp_catalog_dirs);
++  g_object_unref (catalog->wp_settings);
++  g_free (catalog);
+ }
+ 
+-static gboolean
+-wp_load_stuffs (void *user_data)
++static void
++load_catalog (GTask *task, gpointer source, gpointer task_data,
++              GCancellable *cancellable)
+ {
+-  AppearanceData *data;
+-  gchar *imagepath, *uri, *style;
+-  MateWPItem *item;
++  AppearanceData *catalog = task_data;
+ 
+-  data = (AppearanceData *) user_data;
++  mate_wp_xml_load_list (catalog);
++  g_task_return_boolean (task, TRUE);
++}
+ 
+-  compute_thumbnail_sizes (data);
++static void
++catalog_ready (GObject *source, GAsyncResult *result, gpointer user_data)
++{
++  AppearanceData *data = user_data;
++  AppearanceData *catalog = g_task_get_task_data (G_TASK (result));
++  GHashTableIter iter;
++  gpointer value;
+ 
+-  mate_wp_xml_load_list (data);
+-  g_hash_table_foreach (data->wp_hash, (GHFunc) wp_props_load_wallpaper,
+-                        data);
++  /* Shutdown cancels the task before freeing the live UI data. */
++  if (!g_task_propagate_boolean (G_TASK (result), NULL))
++    return;
+ 
+-  style = g_settings_get_string (data->wp_settings,
+-                                   WP_OPTIONS_KEY);
+-  if (style == NULL)
+-    style = g_strdup ("none");
++  g_hash_table_iter_init (&iter, catalog->wp_hash);
++  while (g_hash_table_iter_next (&iter, NULL, &value)) {
++    MateWPItem *item = value;
++    MateWPItem *existing = g_hash_table_lookup (data->wp_hash, item->filename);
+ 
+-  uri = g_settings_get_string (data->wp_settings,
+-                                 WP_FILE_KEY);
++    if (existing == NULL) {
++      if (!strcmp (item->filename, "(none)"))
++        item->deleted = FALSE;
++      g_hash_table_iter_steal (&iter);
++      g_hash_table_insert (data->wp_hash, item->filename, item);
++      if (!strcmp (item->filename, "(none)"))
++        g_queue_push_head (&data->wp_pending, item);
++      else if (!item->deleted)
++        g_queue_push_tail (&data->wp_pending, item);
++    } else if (!g_strcmp0 (item->filename, data->wp_initial)) {
++      g_free (existing->name);
++      existing->name = g_strdup (item->name);
++      g_free (existing->artist);
++      existing->artist = g_strdup (item->artist);
++      mate_wp_item_update_description (existing);
++    }
++  }
+ 
+-  if (uri && *uri == '\0')
+-  {
+-    g_free (uri);
+-    uri = NULL;
++  mate_wp_xml_monitor_dirs (data, catalog->wp_catalog_dirs);
++  data->wp_catalog_loaded = TRUE;
++  if (data->wp_close_pending != NULL) {
++    gtk_dialog_response (GTK_DIALOG (data->wp_close_pending), GTK_RESPONSE_CLOSE);
++    return;
+   }
++  schedule_wallpaper_load (data);
++}
+ 
+-  if (uri == NULL)
+-    uri = g_strdup ("(none)");
++static void
++start_catalog_load (AppearanceData *data)
++{
++  AppearanceData *catalog = g_new0 (AppearanceData, 1);
++  g_autoptr(GTask) task = NULL;
++
++  catalog->wp_hash = g_hash_table_new_full (g_str_hash, g_str_equal, NULL,
++                                           (GDestroyNotify) mate_wp_item_free);
++  catalog->wp_catalog_dirs = g_ptr_array_new_with_free_func (g_free);
++  catalog->wp_settings = g_settings_new (WP_SCHEMA);
++
++  data->wp_catalog_task = g_cancellable_new ();
++  task = g_task_new (NULL, data->wp_catalog_task, catalog_ready, data);
++  g_task_set_task_data (task, catalog, (GDestroyNotify) catalog_free);
++  g_task_run_in_thread (task, load_catalog);
++}
+ 
+-  if (g_utf8_validate (uri, -1, NULL) && g_file_test (uri, G_FILE_TEST_EXISTS))
+-    imagepath = g_strdup (uri);
+-  else
+-    imagepath = g_filename_from_utf8 (uri, -1, NULL, NULL, NULL);
++static void
++show_initial_wallpaper (AppearanceData *data)
++{
++  MateWPItem *item;
+ 
+-  g_free (uri);
++  if (!g_file_test (data->wp_initial, G_FILE_TEST_EXISTS) &&
++      strcmp (data->wp_initial, "(none)") != 0) {
++    gchar *filename = g_filename_from_utf8 (data->wp_initial, -1, NULL, NULL, NULL);
++    g_free (data->wp_initial);
++    data->wp_initial = filename;
++  }
+ 
+-  item = g_hash_table_lookup (data->wp_hash, imagepath);
++  data->wp_initializing = TRUE;
++  item = wp_add_image (data, data->wp_initial);
++  if (item == NULL) {
++    g_free (data->wp_initial);
++    data->wp_initial = g_strdup ("(none)");
++    item = wp_add_image (data, data->wp_initial);
++  }
+ 
+-  if (item != NULL)
+-  {
+-    /* update with the current gsettings */
+-    mate_wp_item_update (item);
++  select_item (data, item, FALSE);
++  data->wp_initializing = FALSE;
++}
+ 
+-    if (strcmp (style, "none") != 0)
+-    {
+-      if (item->deleted == TRUE)
+-      {
+-        item->deleted = FALSE;
+-        wp_props_load_wallpaper (item->filename, item, data);
+-      }
++static gboolean
++load_next_wallpaper (gpointer user_data)
++{
++  AppearanceData *data = user_data;
++  MateWPItem *item;
+ 
+-      select_item (data, item, FALSE);
+-    }
++  if (!gtk_widget_get_mapped (GTK_WIDGET (data->wp_view)))
++    goto done;
++
++  if (data->wp_catalog_task == NULL) {
++    compute_thumbnail_sizes (data);
++    show_initial_wallpaper (data);
++    start_catalog_load (data);
++    if (data->wp_uris != NULL)
++      return G_SOURCE_CONTINUE;
++    goto done;
+   }
+-  else if (strcmp (style, "none") != 0)
+-  {
+-    item = wp_add_image (data, imagepath);
+-    if (item)
+-      select_item (data, item, FALSE);
++
++  if (data->wp_catalog_loaded &&
++      !g_hash_table_contains (data->wp_hash, "(none)")) {
++    wp_add_image (data, "(none)");
++    return G_SOURCE_CONTINUE;
+   }
+ 
+-  item = g_hash_table_lookup (data->wp_hash, "(none)");
+-  if (item == NULL)
+-  {
+-    item = mate_wp_item_new ("(none)", data->wp_hash, data->thumb_factory);
+-    if (item != NULL)
+-    {
+-      wp_props_load_wallpaper (item->filename, item, data);
+-    }
++  if (data->wp_uris != NULL) {
++    wp_add_images (data, g_steal_pointer (&data->wp_uris));
++    return G_SOURCE_CONTINUE;
+   }
+-  else
+-  {
+-    if (item->deleted == TRUE)
+-    {
+-      item->deleted = FALSE;
+-      wp_props_load_wallpaper (item->filename, item, data);
+-    }
+ 
+-    if (!strcmp (style, "none"))
+-    {
+-      select_item (data, item, FALSE);
+-      wp_option_menu_set (data, MATE_BG_PLACEMENT_SCALED, FALSE);
+-    }
++  item = g_queue_pop_head (&data->wp_refresh);
++  if (item != NULL) {
++    refresh_wallpaper (item, data);
++    return G_SOURCE_CONTINUE;
+   }
+-  g_free (imagepath);
+-  g_free (style);
+ 
+-  if (data->wp_uris) {
+-    wp_add_images (data, data->wp_uris);
+-    data->wp_uris = NULL;
++  item = g_queue_pop_head (&data->wp_pending);
++  if (item != NULL) {
++    wp_props_load_wallpaper (item, data);
++    return G_SOURCE_CONTINUE;
+   }
+ 
+-  return FALSE;
++done:
++  data->wp_load_source = 0;
++  return G_SOURCE_REMOVE;
+ }
+ 
+ static void
+-wp_select_after_realize (GtkWidget *widget,
+-                         AppearanceData *data)
++schedule_wallpaper_load (AppearanceData *data)
+ {
+-  MateWPItem *item;
+-
+-  g_idle_add (wp_load_stuffs, data);
+-
+-  item = get_selected_item (data, NULL);
+-  if (item == NULL)
+-    item = g_hash_table_lookup (data->wp_hash, "(none)");
++  if (data->wp_load_source == 0 &&
++      gtk_widget_get_mapped (GTK_WIDGET (data->wp_view)))
++    data->wp_load_source = g_idle_add (load_next_wallpaper, data);
++}
+ 
+-  select_item (data, item, TRUE);
++static void
++wallpaper_view_mapped (GtkWidget *widget, AppearanceData *data)
++{
++  schedule_wallpaper_load (data);
+ }
+ 
+ static GdkPixbuf *buttons[3];
+@@ -1201,7 +1241,20 @@ static void
+ screen_monitors_changed (GdkScreen *screen,
+                          AppearanceData *data)
+ {
+-  reload_wallpapers (data);
++  if (data->wp_catalog_task == NULL)
++    return;
++
++  compute_thumbnail_sizes (data);
++  g_queue_clear (&data->wp_refresh);
++  GtkTreeIter iter;
++  for (gboolean valid = gtk_tree_model_get_iter_first (data->wp_model, &iter);
++       valid;
++       valid = gtk_tree_model_iter_next (data->wp_model, &iter)) {
++    MateWPItem *item;
++    gtk_tree_model_get (data->wp_model, &iter, 1, &item, -1);
++    g_queue_push_tail (&data->wp_refresh, item);
++  }
++  schedule_wallpaper_load (data);
+ }
+ 
+ void
+@@ -1230,7 +1283,15 @@ desktop_init (AppearanceData *data,
+   }
+   g_free (url);
+ 
++  data->wp_initial = g_settings_get_string (data->wp_settings, WP_FILE_KEY);
++  if (g_settings_get_enum (data->wp_settings, WP_OPTIONS_KEY) == 0 ||
++      *data->wp_initial == '\0') {
++    g_free (data->wp_initial);
++    data->wp_initial = g_strdup ("(none)");
++  }
++
+   data->wp_hash = g_hash_table_new (g_str_hash, g_str_equal);
++  data->wp_catalog_monitors = g_ptr_array_new_with_free_func (g_object_unref);
+ 
+   g_signal_connect (data->wp_settings,
+                            "changed::" WP_FILE_KEY,
+@@ -1259,8 +1320,8 @@ desktop_init (AppearanceData *data,
+   data->wp_view = GTK_ICON_VIEW (appearance_capplet_get_widget (data, "wp_view"));
+   gtk_icon_view_set_model (data->wp_view, GTK_TREE_MODEL (data->wp_model));
+ 
+-  g_signal_connect_after (data->wp_view, "realize",
+-                          (GCallback) wp_select_after_realize, data);
++  g_signal_connect_after (data->wp_view, "map",
++                          G_CALLBACK (wallpaper_view_mapped), data);
+ 
+   gtk_cell_layout_clear (GTK_CELL_LAYOUT (data->wp_view));
+ 
+@@ -1358,10 +1419,40 @@ desktop_init (AppearanceData *data,
+ 
+ }
+ 
++gboolean
++desktop_wait_for_catalog (AppearanceData *data, GtkWidget *window)
++{
++  if (data->wp_catalog_loaded || !data->wp_catalog_dirty)
++    return FALSE;
++
++  /* Keep early add/remove edits without overwriting an unread catalog. */
++  data->wp_close_pending = window;
++  if (data->wp_catalog_task == NULL)
++    start_catalog_load (data);
++  gtk_widget_hide (window);
++  return TRUE;
++}
++
+ void
+ desktop_shutdown (AppearanceData *data)
+ {
+-  mate_wp_xml_save_list (data);
++  g_clear_handle_id (&data->wp_load_source, g_source_remove);
++  if (data->wp_catalog_task != NULL)
++    g_cancellable_cancel (data->wp_catalog_task);
++  g_clear_object (&data->wp_catalog_task);
++  for (guint i = 0; i < data->wp_catalog_monitors->len; i++) {
++    GFileMonitor *monitor = g_ptr_array_index (data->wp_catalog_monitors, i);
++    g_signal_handlers_disconnect_by_data (monitor, data);
++    g_file_monitor_cancel (monitor);
++  }
++  g_clear_pointer (&data->wp_catalog_monitors, g_ptr_array_unref);
++  g_queue_clear (&data->wp_pending);
++  g_queue_clear (&data->wp_refresh);
++  if (data->wp_catalog_loaded)
++    mate_wp_xml_save_list (data);
++  else
++    g_hash_table_destroy (data->wp_hash);
++  g_free (data->wp_initial);
+ 
+   if (data->screen_monitors_handler > 0) {
+     g_signal_handler_disconnect (gtk_widget_get_screen (GTK_WIDGET (data->wp_view)),
+diff --git a/capplets/appearance/appearance-desktop.h b/capplets/appearance/appearance-desktop.h
+index 294d9b6..32a13c0 100644
+--- a/capplets/appearance/appearance-desktop.h
++++ b/capplets/appearance/appearance-desktop.h
+@@ -22,6 +22,7 @@
+ #define __APPEARANCE_DESKTOP_H__
+ 
+ void desktop_init (AppearanceData *data, const gchar **uris);
++gboolean desktop_wait_for_catalog (AppearanceData *data, GtkWidget *window);
+ void desktop_shutdown (AppearanceData *data);
+ 
+ #endif /* __APPEARANCE_DESKTOP_H__ */
+diff --git a/capplets/appearance/appearance-main.c b/capplets/appearance/appearance-main.c
+index 2a9b92e..95d3ae6 100644
+--- a/capplets/appearance/appearance-main.c
++++ b/capplets/appearance/appearance-main.c
+@@ -45,7 +45,7 @@ init_appearance_data (int *argc, char ***argv, GOptionContext *context)
+   /* set up the data */
+   ui = gtk_builder_new_from_resource ("/org/mate/mcc/appearance/data/appearance.ui");
+ 
+-  data = g_new (AppearanceData, 1);
++  data = g_new0 (AppearanceData, 1);
+   data->settings = g_settings_new (APPEARANCE_SCHEMA);
+   data->wp_settings = g_settings_new (WP_SCHEMA);
+ 
+@@ -73,6 +73,8 @@ main_window_response (GtkWidget *widget,
+   if (response_id == GTK_RESPONSE_CLOSE ||
+       response_id == GTK_RESPONSE_DELETE_EVENT)
+   {
++    if (desktop_wait_for_catalog (data, widget))
++      return;
+     gtk_main_quit ();
+ 
+     themes_shutdown (data);
+diff --git a/capplets/appearance/appearance.h b/capplets/appearance/appearance.h
+index 0a01ddc..d535ffd 100644
+--- a/capplets/appearance/appearance.h
++++ b/capplets/appearance/appearance.h
+@@ -102,6 +102,17 @@ typedef struct {
+ 
+ 	/* desktop */
+ 	GHashTable* wp_hash;
++	GCancellable* wp_catalog_task;
++	GPtrArray* wp_catalog_dirs;
++	GPtrArray* wp_catalog_monitors;
++	GQueue wp_pending;
++	GQueue wp_refresh;
++	gchar* wp_initial;
++	GtkWidget* wp_close_pending;
++	gboolean wp_catalog_dirty;
++	guint wp_load_source;
++	gboolean wp_catalog_loaded;
++	gboolean wp_initializing;
+ 	GtkIconView* wp_view;
+ 	GtkTreeModel* wp_model;
+ 	GtkWidget* wp_scpicker;
+diff --git a/capplets/appearance/mate-wp-info.c b/capplets/appearance/mate-wp-info.c
+index 16fd876..a0beea5 100644
+--- a/capplets/appearance/mate-wp-info.c
++++ b/capplets/appearance/mate-wp-info.c
+@@ -72,7 +72,8 @@ MateWPInfo* mate_wp_info_new(const char* uri, MateDesktopThumbnailFactory* thumb
+ 		wp->size = g_file_info_get_size(info);
+ 		wp->mtime = g_file_info_get_attribute_uint64(info, G_FILE_ATTRIBUTE_TIME_MODIFIED);
+ 
+-		wp->thumburi = mate_desktop_thumbnail_factory_lookup(thumbs, uri, wp->mtime);
++		if (thumbs != NULL)
++			wp->thumburi = mate_desktop_thumbnail_factory_lookup(thumbs, uri, wp->mtime);
+ 	}
+ 
+ 	if (info != NULL)
+diff --git a/capplets/appearance/mate-wp-item.c b/capplets/appearance/mate-wp-item.c
+index 8c75e7d..4c41e19 100644
+--- a/capplets/appearance/mate-wp-item.c
++++ b/capplets/appearance/mate-wp-item.c
+@@ -170,8 +170,11 @@ MateWPItem * mate_wp_item_new (const gchar * filename,
+ 				       NULL, NULL);
+ 
+     mate_wp_item_update (item);
+-    mate_wp_item_ensure_mate_bg (item);
+-    mate_wp_item_update_description (item);
++    /* Catalog entries are prepared for display on the GTK thread. */
++    if (thumbnails != NULL) {
++      mate_wp_item_ensure_mate_bg (item);
++      mate_wp_item_update_description (item);
++    }
+ 
+     g_hash_table_insert (wallpapers, item->filename, item);
+   } else {
+@@ -202,7 +205,8 @@ void mate_wp_item_free (MateWPItem * item) {
+   if (item->bg)
+     g_object_unref (item->bg);
+ 
+-  gtk_tree_row_reference_free (item->rowref);
++  if (item->rowref != NULL)
++    gtk_tree_row_reference_free (item->rowref);
+ 
+   g_free (item);
+ }
+diff --git a/capplets/appearance/mate-wp-xml.c b/capplets/appearance/mate-wp-xml.c
+index db2758b..210bb70 100644
+--- a/capplets/appearance/mate-wp-xml.c
++++ b/capplets/appearance/mate-wp-xml.c
+@@ -145,7 +145,7 @@ static void mate_wp_xml_load_xml(AppearanceData* data, const char* filename)
+ 
+ 	root = xmlDocGetRootElement(wplist);
+ 
+-	for (list = root->children; list != NULL; list = list->next)
++	for (list = root ? root->children : NULL; list != NULL; list = list->next)
+ 	{
+ 		if (!strcmp((char*) list->name, "wallpaper"))
+ 		{
+@@ -313,25 +313,19 @@ static void mate_wp_xml_load_xml(AppearanceData* data, const char* filename)
+ 			wp->pcolor = gdk_rgba_copy(&color1);
+ 			wp->scolor = gdk_rgba_copy(&color2);
+ 
+-			if ((wp->filename != NULL && g_file_test (wp->filename, G_FILE_TEST_EXISTS)) || !strcmp (wp->filename, "(none)"))
++			wp->fileinfo = mate_wp_info_new(wp->filename, data->thumb_factory);
++			if (wp->fileinfo == NULL)
+ 			{
+-				wp->fileinfo = mate_wp_info_new(wp->filename, data->thumb_factory);
+-
+-				if (wp->name == NULL || !strcmp(wp->filename, "(none)"))
+-				{
+-					g_free (wp->name);
+-					wp->name = g_strdup (wp->fileinfo->name);
+-				}
+-
+-				mate_wp_item_ensure_mate_bg (wp);
+-				mate_wp_item_update_description (wp);
+-				g_hash_table_insert (data->wp_hash, wp->filename, wp);
++				mate_wp_item_free(wp);
++				continue;
+ 			}
+-			else
++
++			if (wp->name == NULL || !strcmp(wp->filename, "(none)"))
+ 			{
+-				mate_wp_item_free(wp);
+-				wp = NULL;
++				g_free(wp->name);
++				wp->name = g_strdup(wp->fileinfo->name);
+ 			}
++			g_hash_table_insert(data->wp_hash, wp->filename, wp);
+ 		}
+ 	}
+ 
+@@ -355,10 +349,11 @@ static void mate_wp_file_changed(GFileMonitor* monitor, GFile* file, GFile* othe
+ 	}
+ }
+ 
+-static void mate_wp_xml_add_monitor(GFile* directory, AppearanceData* data)
++static void mate_wp_xml_add_monitor(const char* path, AppearanceData* data)
+ {
+ 	GError* error = NULL;
+ 
++	g_autoptr(GFile) directory = g_file_new_for_path(path);
+ 	GFileMonitor* monitor = g_file_monitor_directory(directory, G_FILE_MONITOR_NONE, NULL, &error);
+ 
+ 	if (error != NULL)
+@@ -371,6 +366,7 @@ static void mate_wp_xml_add_monitor(GFile* directory, AppearanceData* data)
+ 	}
+ 
+ 	g_signal_connect(monitor, "changed", G_CALLBACK(mate_wp_file_changed), data);
++	g_ptr_array_add(data->wp_catalog_monitors, monitor);
+ }
+ 
+ static void mate_wp_xml_load_from_dir(const char* path, AppearanceData* data)
+@@ -414,7 +410,8 @@ static void mate_wp_xml_load_from_dir(const char* path, AppearanceData* data)
+ 
+ 	g_file_enumerator_close(enumerator, NULL, NULL);
+ 
+-	mate_wp_xml_add_monitor(directory, data);
++	g_ptr_array_add(data->wp_catalog_dirs, g_strdup(path));
++	g_object_unref(enumerator);
+ 
+ 	g_object_unref(directory);
+ }
+@@ -464,6 +461,12 @@ void mate_wp_xml_load_list(AppearanceData* data)
+ 	mate_wp_load_legacy(data);
+ }
+ 
++void mate_wp_xml_monitor_dirs(AppearanceData* data, GPtrArray* dirs)
++{
++	for (guint i = 0; i < dirs->len; i++)
++		mate_wp_xml_add_monitor(g_ptr_array_index(dirs, i), data);
++}
++
+ static void mate_wp_list_flatten(const char* key, MateWPItem* item, GSList** list)
+ {
+ 	if (key != NULL && item != NULL)
+diff --git a/capplets/appearance/mate-wp-xml.h b/capplets/appearance/mate-wp-xml.h
+index a9d3647..31a1770 100644
+--- a/capplets/appearance/mate-wp-xml.h
++++ b/capplets/appearance/mate-wp-xml.h
+@@ -22,6 +22,7 @@
+ #define _MATE_WP_XML_H_
+ 
+ void mate_wp_xml_load_list(AppearanceData* data);
++void mate_wp_xml_monitor_dirs(AppearanceData* data, GPtrArray* dirs);
+ void mate_wp_xml_save_list(AppearanceData* data);
+ 
+ #endif
