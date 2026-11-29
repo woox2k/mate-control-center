@@ -170,8 +170,11 @@ MateWPItem * mate_wp_item_new (const gchar * filename,
 				       NULL, NULL);
 
     mate_wp_item_update (item);
-    mate_wp_item_ensure_mate_bg (item);
-    mate_wp_item_update_description (item);
+    /* Catalog entries are prepared for display on the GTK thread. */
+    if (thumbnails != NULL) {
+      mate_wp_item_ensure_mate_bg (item);
+      mate_wp_item_update_description (item);
+    }
 
     g_hash_table_insert (wallpapers, item->filename, item);
   } else {
@@ -202,7 +205,8 @@ void mate_wp_item_free (MateWPItem * item) {
   if (item->bg)
     g_object_unref (item->bg);
 
-  gtk_tree_row_reference_free (item->rowref);
+  if (item->rowref != NULL)
+    gtk_tree_row_reference_free (item->rowref);
 
   g_free (item);
 }

@@ -102,6 +102,17 @@ typedef struct {
 
 	/* desktop */
 	GHashTable* wp_hash;
+	GCancellable* wp_catalog_task;
+	GPtrArray* wp_catalog_dirs;
+	GPtrArray* wp_catalog_monitors;
+	GQueue wp_pending;
+	GQueue wp_refresh;
+	gchar* wp_initial;
+	GtkWidget* wp_close_pending;
+	gboolean wp_catalog_dirty;
+	guint wp_load_source;
+	gboolean wp_catalog_loaded;
+	gboolean wp_initializing;
 	GtkIconView* wp_view;
 	GtkTreeModel* wp_model;
 	GtkWidget* wp_scpicker;

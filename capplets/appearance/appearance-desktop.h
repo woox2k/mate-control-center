@@ -22,6 +22,7 @@
 #define __APPEARANCE_DESKTOP_H__
 
 void desktop_init (AppearanceData *data, const gchar **uris);
+gboolean desktop_wait_for_catalog (AppearanceData *data, GtkWidget *window);
 void desktop_shutdown (AppearanceData *data);
 
 #endif /* __APPEARANCE_DESKTOP_H__ */

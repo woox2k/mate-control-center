@@ -145,7 +145,7 @@ static void mate_wp_xml_load_xml(AppearanceData* data, const char* filename)
 
 	root = xmlDocGetRootElement(wplist);
 
-	for (list = root->children; list != NULL; list = list->next)
+	for (list = root ? root->children : NULL; list != NULL; list = list->next)
 	{
 		if (!strcmp((char*) list->name, "wallpaper"))
 		{
@@ -313,25 +313,19 @@ static void mate_wp_xml_load_xml(AppearanceData* data, const char* filename)
 			wp->pcolor = gdk_rgba_copy(&color1);
 			wp->scolor = gdk_rgba_copy(&color2);
 
-			if ((wp->filename != NULL && g_file_test (wp->filename, G_FILE_TEST_EXISTS)) || !strcmp (wp->filename, "(none)"))
-			{
-				wp->fileinfo = mate_wp_info_new(wp->filename, data->thumb_factory);
-
-				if (wp->name == NULL || !strcmp(wp->filename, "(none)"))
-				{
-					g_free (wp->name);
-					wp->name = g_strdup (wp->fileinfo->name);
-				}
-
-				mate_wp_item_ensure_mate_bg (wp);
-				mate_wp_item_update_description (wp);
-				g_hash_table_insert (data->wp_hash, wp->filename, wp);
-			}
-			else
+			wp->fileinfo = mate_wp_info_new(wp->filename, data->thumb_factory);
+			if (wp->fileinfo == NULL)
 			{
 				mate_wp_item_free(wp);
-				wp = NULL;
+				continue;
 			}
+
+			if (wp->name == NULL || !strcmp(wp->filename, "(none)"))
+			{
+				g_free(wp->name);
+				wp->name = g_strdup(wp->fileinfo->name);
+			}
+			g_hash_table_insert(data->wp_hash, wp->filename, wp);
 		}
 	}
 
@@ -355,10 +349,11 @@ static void mate_wp_file_changed(GFileMonitor* monitor, GFile* file, GFile* othe
 	}
 }
 
-static void mate_wp_xml_add_monitor(GFile* directory, AppearanceData* data)
+static void mate_wp_xml_add_monitor(const char* path, AppearanceData* data)
 {
 	GError* error = NULL;
 
+	g_autoptr(GFile) directory = g_file_new_for_path(path);
 	GFileMonitor* monitor = g_file_monitor_directory(directory, G_FILE_MONITOR_NONE, NULL, &error);
 
 	if (error != NULL)
@@ -371,6 +366,7 @@ static void mate_wp_xml_add_monitor(GFile* directory, AppearanceData* data)
 	}
 
 	g_signal_connect(monitor, "changed", G_CALLBACK(mate_wp_file_changed), data);
+	g_ptr_array_add(data->wp_catalog_monitors, monitor);
 }
 
 static void mate_wp_xml_load_from_dir(const char* path, AppearanceData* data)
@@ -414,7 +410,8 @@ static void mate_wp_xml_load_from_dir(const char* path, AppearanceData* data)
 
 	g_file_enumerator_close(enumerator, NULL, NULL);
 
-	mate_wp_xml_add_monitor(directory, data);
+	g_ptr_array_add(data->wp_catalog_dirs, g_strdup(path));
+	g_object_unref(enumerator);
 
 	g_object_unref(directory);
 }
@@ -462,6 +459,12 @@ void mate_wp_xml_load_list(AppearanceData* data)
 	mate_wp_xml_load_from_dir(WALLPAPER_DATADIR, data);
 
 	mate_wp_load_legacy(data);
+}
+
+void mate_wp_xml_monitor_dirs(AppearanceData* data, GPtrArray* dirs)
+{
+	for (guint i = 0; i < dirs->len; i++)
+		mate_wp_xml_add_monitor(g_ptr_array_index(dirs, i), data);
 }
 
 static void mate_wp_list_flatten(const char* key, MateWPItem* item, GSList** list)

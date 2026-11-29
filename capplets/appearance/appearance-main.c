@@ -45,7 +45,7 @@ init_appearance_data (int *argc, char ***argv, GOptionContext *context)
   /* set up the data */
   ui = gtk_builder_new_from_resource ("/org/mate/mcc/appearance/data/appearance.ui");
 
-  data = g_new (AppearanceData, 1);
+  data = g_new0 (AppearanceData, 1);
   data->settings = g_settings_new (APPEARANCE_SCHEMA);
   data->wp_settings = g_settings_new (WP_SCHEMA);
 
@@ -73,6 +73,8 @@ main_window_response (GtkWidget *widget,
   if (response_id == GTK_RESPONSE_CLOSE ||
       response_id == GTK_RESPONSE_DELETE_EVENT)
   {
+    if (desktop_wait_for_catalog (data, widget))
+      return;
     gtk_main_quit ();
 
     themes_shutdown (data);
