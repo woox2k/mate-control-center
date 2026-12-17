@@ -1,6 +1,6 @@
 project(
   'mate-control-center', 'c',
-        version : '1.28.2',
+        version : '1.29.1',
   meson_version : '>= 0.57.0'
 )
 
@@ -68,7 +68,7 @@ gtk_dep = dependency('gtk+-3.0', version: '>= 3.22.0')
 gio_dep = dependency('gio-2.0')
 glib_dep = dependency('glib-2.0', version: '>= 2.64.0')
 mate_desktop_dep = dependency('mate-desktop-2.0', version: '>= 1.27.1')
-marco_dep = dependency('libmarco-private', version: '>= 1.17.0')
+marco_dep = dependency('libmarco-private', version: '>= 1.29.0')
 menu_dep = dependency('libmate-menu', version: '>= 1.21.0')
 libxml_dep = dependency('libxml-2.0')
 pango_dep = dependency('pango')
@@ -86,10 +86,24 @@ xi_dep = dependency('xi', version: '>= 1.5')
 xext_dep = dependency('xext')
 xscrnsaver_dep = dependency('xscrnsaver')
 m_dep = cc.find_library('m')
+freetype_dep = dependency('freetype2')
 
 enable_accountsservice = get_option('accountsservice')
 accounts_dep = dependency('accountsservice', version: '>= 0.6.39', required: enable_accountsservice)
 config_h.set10('HAVE_ACCOUNTSSERVICE', accounts_dep.found())
+
+wayland_option = get_option('wayland')
+wayland_client_dep = dependency('wayland-client', required: wayland_option)
+wayland_scanner = find_program('wayland-scanner', native: true, required: wayland_option)
+mate_wayland_protocols_dep = dependency('mate-wayland-protocols', required: wayland_option)
+have_wayland_protocols = wayland_client_dep.found() and wayland_scanner.found() and mate_wayland_protocols_dep.found()
+gtk_layer_shell_dep = dependency('gtk-layer-shell-0', required: false)
+if have_wayland_protocols
+  config_h.set('HAVE_WAYLAND_PROTOCOLS', 1)
+  if gtk_layer_shell_dep.found()
+    config_h.set('HAVE_GTK_LAYER_SHELL', 1)
+  endif
+endif
 
 common_deps = [
   gio_dep,

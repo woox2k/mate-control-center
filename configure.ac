@@ -1,4 +1,4 @@
-AC_INIT([mate-control-center], [1.28.2], [http://www.mate-desktop.org/])
+AC_INIT([mate-control-center], [1.29.1], [http://www.mate-desktop.org/])
 
 AC_CONFIG_MACRO_DIR([m4])
 AC_CONFIG_SRCDIR([shell])
@@ -15,6 +15,8 @@ MATE_MAINTAINER_MODE_DEFINES
 
 AC_PROG_CC
 AM_PROG_CC_C_O
+AM_PROG_VALAC([0.48],,
+  [AC_MSG_WARN([valac >= 0.48 not found: building the panel capplet from git needs it])])
 AC_STDC_HEADERS
 AM_PROG_LIBTOOL
 AC_PATH_PROG([GLA11Y], [gla11y], [true])
@@ -69,7 +71,7 @@ AC_SUBST(SCREENSAVER_LIBS)
 GLIB_REQUIRED=2.64.0
 SYSTEMD_REQUIRED=248
 GTK_REQUIRED=3.22.0
-MARCO_REQUIRED=1.17.0
+MARCO_REQUIRED=1.29.0
 MATEKBD_REQUIRED=1.17.0
 MATE_DESKTOP_REQUIRED=1.27.1
 APPINDICATOR_REQUIRED=0.0.13
@@ -179,16 +181,11 @@ AS_IF([test "x$enable_appindicator" = xyes],
 
 have_systemd=no
 AC_ARG_ENABLE(systemd, AS_HELP_STRING([--disable-systemd], [disable systemd support]),enable_systemd="$enableval",enable_systemd=auto)
-if test "x$enable_systemd" != "xno"; then
-	PKG_CHECK_MODULES(SYSTEMD, [libsystemd], [have_systemd=yes],
-	                  [PKG_CHECK_MODULES(SYSTEMD, [libsystemd >= $SYSTEMD_REQUIRED],
-	                  [have_systemd=yes])])
-	if test "x$have_systemd" = xno && test "x$enable_systemd" = xyes; then
-		AC_MSG_ERROR([*** systemd support requested but libraries not found])
-	elif test "x$have_systemd" = xyes; then
-		AC_DEFINE(HAVE_SYSTEMD, 1, [Define if systemd is available])
-	fi
-fi
+AS_CASE(["$enable_systemd"],
+        [yes], [PKG_CHECK_MODULES(SYSTEMD, [libsystemd >= $SYSTEMD_REQUIRED], [have_systemd=yes])],
+        [auto], [PKG_CHECK_MODULES(SYSTEMD, [libsystemd >= $SYSTEMD_REQUIRED], [have_systemd=yes], [have_systemd=no])],
+        [have_systemd=no])
+AS_IF([test "x$have_systemd" = xyes], [AC_DEFINE(HAVE_SYSTEMD, 1, [Define if systemd is available])])
 
 AM_CONDITIONAL(HAVE_SYSTEMD, [test "$have_systemd" = "yes"])
 
@@ -197,7 +194,35 @@ PKG_CHECK_MODULES(FONT_VIEWER, $COMMON_MODULES fontconfig freetype2 mate-desktop
 
 PKG_CHECK_MODULES(AT_CAPPLET, $COMMON_MODULES)
 
-PKG_CHECK_MODULES(DISPLAY_CAPPLET, $COMMON_MODULES)
+AC_ARG_ENABLE([wayland],
+              AS_HELP_STRING([--disable-wayland], [do not talk to Wayland compositors through the MATE protocols]),
+              [enable_wayland=$enableval],
+              [enable_wayland=auto])
+have_wayland_protocols=no
+DISPLAY_WAYLAND_MODULES=
+if test "x$enable_wayland" != "xno"; then
+    PKG_CHECK_EXISTS([wayland-client mate-wayland-protocols], [have_wayland_protocols=yes])
+    AC_PATH_PROG([WAYLAND_SCANNER], [wayland-scanner])
+    if test -z "$WAYLAND_SCANNER"; then
+        have_wayland_protocols=no
+    fi
+    if test "x$enable_wayland" = "xyes" && test "x$have_wayland_protocols" = "xno"; then
+        AC_MSG_ERROR([Wayland support needs wayland-client, wayland-scanner and mate-wayland-protocols])
+    fi
+fi
+if test "x$have_wayland_protocols" = "xyes"; then
+    DISPLAY_WAYLAND_MODULES=wayland-client
+    PKG_CHECK_MODULES(MOUSE_WAYLAND, wayland-client)
+    MATE_WAYLAND_PROTOCOLS_DIR=`$PKG_CONFIG --variable=pkgdatadir mate-wayland-protocols`
+    AC_SUBST(MATE_WAYLAND_PROTOCOLS_DIR)
+    AC_DEFINE(HAVE_WAYLAND_PROTOCOLS, 1, [Define to talk to Wayland compositors through the MATE protocols])
+    PKG_CHECK_EXISTS([gtk-layer-shell-0],
+                     [DISPLAY_WAYLAND_MODULES="$DISPLAY_WAYLAND_MODULES gtk-layer-shell-0"
+                      AC_DEFINE(HAVE_GTK_LAYER_SHELL, 1, [Define to label monitors with gtk-layer-shell])])
+fi
+AM_CONDITIONAL(HAVE_WAYLAND_PROTOCOLS, [test "x$have_wayland_protocols" = "xyes"])
+
+PKG_CHECK_MODULES(DISPLAY_CAPPLET, $COMMON_MODULES $DISPLAY_WAYLAND_MODULES)
 DISPLAY_CAPPLET_LIBS="$DISPLAY_CAPPLET_LIBS"
 
 CAPPLET_LIBS="$CAPPLET_LIBS $x_libs"
@@ -298,6 +323,7 @@ capplets/network/Makefile
 capplets/time-admin/Makefile
 capplets/time-admin/src/Makefile
 capplets/time-admin/data/Makefile
+capplets/panel/Makefile
 capplets/windows/Makefile
 font-viewer/Makefile
 help/Makefile
@@ -330,5 +356,6 @@ Configure summary:
 	Systemd:                           ${have_systemd}
 
         Accountsservice:           ${have_accountsservice}
+        Wayland protocols:         ${have_wayland_protocols}
         Native Language support:   ${USE_NLS}
 "

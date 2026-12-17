@@ -118,6 +118,7 @@ mate_system_info_row_fill (GtkWidget  *row,
     gtk_box_pack_start (GTK_BOX (box), label, FALSE, FALSE, 6);
 
     label = gtk_label_new (NULL);
+    gtk_label_set_selectable (GTK_LABEL (label), TRUE);
     gtk_box_pack_end (GTK_BOX (box), label, FALSE, FALSE, 6);
     g_object_set_data (G_OBJECT (row), "labelvalue", label);
 
@@ -767,9 +768,8 @@ mate_system_info_new (void)
     dialog = g_object_new (MATE_TYPE_SYSTEM_INFO,
                            "use-header-bar", use_header,
                            NULL);
-    gtk_window_set_title (GTK_WINDOW (dialog), _("Mate System Info"));
+    gtk_window_set_title (GTK_WINDOW (dialog), _("System Information"));
     gtk_widget_set_size_request (GTK_WIDGET (dialog), 600, 500);
-    gtk_window_set_resizable  (GTK_WINDOW (dialog), FALSE);
 
     return dialog;
 }
